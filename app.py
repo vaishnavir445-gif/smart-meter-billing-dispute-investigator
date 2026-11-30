@@ -4,6 +4,7 @@ Run locally:   streamlit run app.py
 """
 import datetime as dt
 
+import altair as alt
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -17,6 +18,24 @@ import pipeline as P
 
 st.set_page_config(page_title="Smart Meter Billing Dispute Investigation", page_icon="⚡", layout="wide")
 sns.set_theme(style="whitegrid")
+
+st.markdown("""
+<style>
+.hero{background:linear-gradient(120deg,#0b3d91,#0e7c86);color:#fff;padding:1.1rem 1.5rem;border-radius:14px;margin-bottom:1.1rem}
+.hero-title{font-size:1.7rem;font-weight:700;line-height:1.25}
+.hero-sub{opacity:.92;margin-top:.2rem}
+.chip{display:inline-block;background:rgba(255,255,255,.18);padding:.15rem .75rem;border-radius:999px;margin:.6rem .45rem 0 0;font-size:.85rem}
+[data-testid="stMetricValue"]{font-size:1.45rem}
+[data-testid="stMetricLabel"]{opacity:.8}
+</style>
+""", unsafe_allow_html=True)
+
+
+def header(chips=()):
+    chip_html = "".join(f'<span class="chip">{c}</span>' for c in chips)
+    st.markdown(f'''<div class="hero"><div class="hero-title">⚡ Smart Meter Billing Dispute Investigation</div>
+<div class="hero-sub">Rebuild any bill from the meter readings and the tariff, and see whether it is right.</div>
+{chip_html}</div>''', unsafe_allow_html=True)
 
 
 # --------------------------------------------------------------------------- cached pipeline run
@@ -49,8 +68,6 @@ def get_tests(seed, tol_abs, tol_pct):
 def check_one_bill(tariffs_df, tol_abs, tol_pct):
     P.set_tariffs(tariffs_df)
     st.subheader("Check a single bill")
-    st.caption("Type in the details of one bill. The app recalculates it with the tariff table "
-               "(slabs, fixed charge, proration if the tariff changes inside the period) and compares it with the bill.")
     cats = sorted(tariffs_df.category.unique())
     c1, c2, c3 = st.columns(3)
     cat = c1.selectbox("Customer category", cats, key="ob_cat")
@@ -88,10 +105,10 @@ def check_one_bill(tariffs_df, tol_abs, tol_pct):
 
 
 # --------------------------------------------------------------------------- sidebar
-PAGES = ["🔍 Investigate a bill", "📨 Handle a complaint", "📊 Dashboard", "ℹ️ Validation & method"]
+PAGES = ["🔍 Investigate a bill", "📨 Handle a complaint", "📊 Dashboard", "✅ Validation & data"]
 page = st.sidebar.radio("Go to", PAGES, key="page")
 st.sidebar.divider()
-st.sidebar.title("⚡ Settings")
+st.sidebar.title("⚡ Billing Investigator")
 mode = st.sidebar.radio("Data source", ["Demo (synthetic data)", "Upload my own data"])
 uploaded = None
 seed = 42
@@ -100,22 +117,15 @@ if mode == "Upload my own data":
     st.sidebar.download_button("⬇ Download the template workbook", data=get_template(),
                                file_name="smart_meter_input_template.xlsx",
                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    st.sidebar.caption("The template has the six sheets and columns the app expects. Edit it or paste your own rows.")
-else:
-    st.sidebar.caption("Defaults reproduce the numbers in the project report.")
-    seed = st.sidebar.number_input("Random seed (synthetic data)", min_value=0, max_value=10_000, value=42, step=1)
-tol_abs = st.sidebar.number_input("Tolerance: minimum amount (₹)", min_value=0.0, value=5.0, step=1.0)
-tol_pct = st.sidebar.slider("Tolerance: share of the actual bill", 0.0, 0.10, 0.01, 0.005, format="%.3f")
-st.sidebar.markdown("A variance is ignored if it is below the **larger** of the two tolerances.")
-if mode != "Upload my own data" and (seed, tol_abs, tol_pct) != (42, 5.0, 0.01):
-    st.sidebar.info("Settings differ from the report, so numbers will differ too.")
-
-st.title("Smart Meter Billing Dispute Investigation")
+with st.sidebar.expander("Advanced settings"):
+    if mode != "Upload my own data":
+        seed = st.number_input("Random seed", min_value=0, max_value=10_000, value=42, step=1)
+    tol_abs = st.number_input("Tolerance: minimum (₹)", min_value=0.0, value=5.0, step=1.0)
+    tol_pct = st.slider("Tolerance: % of bill", 0.0, 0.10, 0.01, 0.005, format="%.3f")
 
 if mode == "Upload my own data":
-    st.caption("Upload a workbook of meter readings, tariffs, accounts and bills. The app rebuilds every bill, "
-               "compares it with what was billed, and flags the cases that need verification.")
     if uploaded is None:
+        header(["Your data", "No file uploaded yet"])
         st.info("Upload an Excel workbook in the sidebar to analyse your own data. Download the template there to see "
                 "the six sheets (accounts, meter_readings, tariffs, estimated_bills, actual_bills, complaints). "
                 "Meanwhile you can check one bill by typing its details below.")
@@ -124,18 +134,19 @@ if mode == "Upload my own data":
     try:
         res = get_uploaded_results(uploaded.getvalue(), float(tol_abs), float(tol_pct))
     except ValueError as e:
+        header(["Your data"])
         st.error(f"Could not use this workbook: {e}")
         st.stop()
     P.set_tariffs(res["tariffs"])
     P.set_calendar(sorted(res["readings"].read_date.unique()))
     res_key = ("upload", uploaded.name, uploaded.size, float(tol_abs), float(tol_pct))
 else:
-    st.caption("Rebuilds every bill from its inputs, compares it with what was billed, and flags the cases "
-               "that need verification. Data are synthetic, with billing problems planted on purpose.")
     res = get_results(int(seed), float(tol_abs), float(tol_pct))
     res_key = ("synthetic", int(seed), float(tol_abs), float(tol_pct))
 bills, case_report, q = res["bills"], res["case_report"], res["quality"]
 synthetic = res["source"] == "synthetic"
+header(["Demo data" if synthetic else "Your data", f"{len(bills):,} bills",
+        f"{int(bills.needs_verification.sum())} flagged", f"{int(bills.has_complaint.sum())} complaints"])
 
 
 
@@ -178,31 +189,45 @@ def reply_letter(b):
 
 def render_verdict(b, ctx):
     flagged, d, v = bool(b.needs_verification), b.direction, b.variance
-    st.markdown(f"**{b.customer_name}** · {b.account_id} · {b.category} · cycle {b.cycle} · "
-                f"{b.period_start:%d %b %Y} → {b.period_end:%d %b %Y}")
-    if d == "OVERBILLED" and flagged:
-        st.error(f"**Overbilled by ₹{v:,.2f}.** Refund or rebill. Reason: {pretty(b.codes)} (severity {b.severity}).")
-    elif d == "UNDERBILLED" and flagged:
-        st.warning(f"**Underbilled by ₹{-v:,.2f}.** Reason: {pretty(b.codes)} (severity {b.severity}).")
-    elif d == "CANNOT_RECALCULATE":
-        st.warning(f"**Cannot be verified from the readings.** Reason: {pretty(b.codes)} (severity {b.severity}).")
-    elif flagged:
-        st.warning(f"**Flagged for verification.** Reason: {pretty(b.codes)} (severity {b.severity}).")
-    else:
-        st.success("**Bill is correct.** It matches the recalculation within the tolerance.")
-    m = st.columns(4)
-    m[0].metric("Estimated bill", f"₹{b.estimated_bill:,.2f}")
-    m[1].metric("Recalculated bill", f"₹{b.recalc_bill:,.2f}" if pd.notna(b.recalc_bill) else "n/a")
-    m[2].metric("Actual bill", f"₹{b.actual_bill:,.2f}")
-    m[3].metric("Difference", f"₹{v:,.2f}" if pd.notna(v) else "n/a", delta_color="off", delta_arrow="off")
-    if flagged:
-        st.markdown(f"**Recommended action:** {b.recommended_action}")
-    if b.has_complaint:
-        st.info(f"Complaint on this bill: “{b.complaint_text}” → outcome: **{b.complaint_outcome.replace('_', ' ').lower()}**")
-    with st.expander("Show the step-by-step reconstruction"):
-        st.code(P.explain_bill(res, b.bill_id), language="text")
-    st.download_button("⬇ Download the reply letter for the customer", data=reply_letter(b),
-                       file_name=f"reply_{b.bill_id}.txt", mime="text/plain", key=f"dl_{ctx}_{b.bill_id}")
+    with st.container(border=True):
+        st.markdown(f"**{b.customer_name}** · {b.account_id} · {b.category} · cycle {b.cycle} · "
+                    f"{b.period_start:%d %b %Y} → {b.period_end:%d %b %Y}")
+        if d == "OVERBILLED" and flagged:
+            st.error(f"**Overbilled by ₹{v:,.2f}.** Refund or rebill. Reason: {pretty(b.codes)} (severity {b.severity}).")
+        elif d == "UNDERBILLED" and flagged:
+            st.warning(f"**Underbilled by ₹{-v:,.2f}.** Reason: {pretty(b.codes)} (severity {b.severity}).")
+        elif d == "CANNOT_RECALCULATE":
+            st.warning(f"**Cannot be verified from the readings.** Reason: {pretty(b.codes)} (severity {b.severity}).")
+        elif flagged:
+            st.warning(f"**Flagged for verification.** Reason: {pretty(b.codes)} (severity {b.severity}).")
+        else:
+            st.success("**Bill is correct.** It matches the recalculation within the tolerance.")
+        left, right = st.columns([3, 2])
+        with left:
+            m1, m2 = st.columns(2)
+            m1.metric("Estimated bill", f"₹{b.estimated_bill:,.2f}")
+            m2.metric("Recalculated bill", f"₹{b.recalc_bill:,.2f}" if pd.notna(b.recalc_bill) else "n/a")
+            m3, m4 = st.columns(2)
+            m3.metric("Actual bill", f"₹{b.actual_bill:,.2f}")
+            m4.metric("Difference", f"₹{v:,.2f}" if pd.notna(v) else "n/a", delta_color="off", delta_arrow="off")
+            if flagged:
+                st.markdown(f"**Recommended action:** {b.recommended_action}")
+        with right:
+            cdf = pd.DataFrame({"Bill": ["Estimated", "Recalculated", "Actual"],
+                                "Rs": [b.estimated_bill, b.recalc_bill, b.actual_bill]}).dropna()
+            ch = alt.Chart(cdf).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
+                x=alt.X("Bill:N", sort=None, axis=alt.Axis(labelAngle=0, title=None)),
+                y=alt.Y("Rs:Q", title=None),
+                color=alt.Color("Bill:N", legend=None, scale=alt.Scale(
+                    domain=["Estimated", "Recalculated", "Actual"], range=["#8aa4c8", "#0e9f8e", "#e0584f"])),
+                tooltip=["Bill", alt.Tooltip("Rs:Q", format=",.2f")]).properties(height=200)
+            st.altair_chart(ch, width="stretch")
+        if b.has_complaint:
+            st.info(f"Complaint on this bill: “{b.complaint_text}” → outcome: **{b.complaint_outcome.replace('_', ' ').lower()}**")
+        with st.expander("Show the step-by-step reconstruction"):
+            st.code(P.explain_bill(res, b.bill_id), language="text")
+        st.download_button("⬇ Download the reply letter for the customer", data=reply_letter(b),
+                           file_name=f"reply_{b.bill_id}.txt", mime="text/plain", key=f"dl_{ctx}_{b.bill_id}")
 
 
 def pick_bill(ctx, default_bill=None):
@@ -230,10 +255,16 @@ top_bill = None
 if len(case_report):
     top_bill = bills[bills.bill_id == case_report.bill_id.iloc[0]].iloc[0]
 
+def go(p):
+    st.session_state["page"] = p
+
+
 if page == PAGES[0]:
+    ql = st.columns(3)
+    ql[0].button("📨 Open a complaint", on_click=go, args=(PAGES[1],), width="stretch")
+    ql[1].button("📊 See the dashboard", on_click=go, args=(PAGES[2],), width="stretch")
+    ql[2].button("✅ Check the validation", on_click=go, args=(PAGES[3],), width="stretch")
     st.header("Investigate a bill")
-    st.caption("Choose a bill, or type one in. The app rebuilds it from the meter readings and the tariff, "
-               "compares it with what was billed, and tells you whether it is correct and what to do.")
     how = st.radio("How do you want to investigate?", ["Pick a bill from the records", "Type in a bill"],
                    horizontal=True, label_visibility="collapsed")
     if how == "Type in a bill":
@@ -244,8 +275,6 @@ if page == PAGES[0]:
 # --------------------------------------------------------------------------- page 2: handle a complaint
 elif page == PAGES[1]:
     st.header("Handle a complaint")
-    st.caption("Open a complaint, or log a new one. The app finds the bill, investigates it, and gives the outcome "
-               "and a reply for the customer.")
     t_file, t_new = st.tabs(["Complaints on file", "Log a new complaint"])
     with t_file:
         cb = bills[bills.has_complaint].sort_values(["complaint_id"])
@@ -267,7 +296,6 @@ elif page == PAGES[1]:
             st.markdown(f"**Complaint:** “{cb.set_index('complaint_id').loc[cid, 'complaint_text']}”")
             render_verdict(cb[cb.complaint_id == cid].iloc[0], "cf")
     with t_new:
-        st.caption("Pick the customer's account and bill, and enter what they said.")
         b = pick_bill("new", top_bill)
         text = st.text_area("What did the customer say?", "My bill is much higher than usual", key="new_text")
         if st.button("Investigate this complaint", type="primary"):
@@ -377,8 +405,6 @@ elif page == PAGES[2]:
                   bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=8)
         plt.tight_layout()
         st.pyplot(fig)
-        if synthetic:
-            st.caption("The tariff changes on 1 April 2026, which falls inside cycle 3 (15 Mar to 15 Apr).")
 
     # --------------------------------------------------------------------------- tab 3: cases
     with tabs[2]:
@@ -405,8 +431,8 @@ elif page == PAGES[2]:
 
 # --------------------------------------------------------------------------- page 4: validation and method
 elif page == PAGES[3]:
-    st.header("Validation & method")
-    t_quality, t_tests, t_method = st.tabs(["Detection quality", "Tests", "Data & method"])
+    st.header("Validation")
+    t_quality, t_tests, t_method = st.tabs(["Detection quality", "Tests", "Data"])
     # --------------------------------------------------------------------------- tab 6: detection quality
     with t_quality:
         st.subheader("How good is the detection?")
@@ -414,8 +440,6 @@ elif page == PAGES[3]:
             st.info("Detection quality needs the planted-problem labels that only the synthetic demo data has. "
                     "For your own data, use the Cases and Explain a case tabs to review each flag.")
         else:
-            st.caption("Because the data are synthetic, the planted problems are known. This validates the rules' logic, "
-                       "not their accuracy on real utility data.")
             m = st.columns(4)
             m[0].metric("Bills with a planted problem", q["planted"])
             m[1].metric("Flagged by the pipeline", q["flagged"])
@@ -436,21 +460,8 @@ elif page == PAGES[3]:
             (st.success if n_ok == len(tests) else st.error)(f"{n_ok} / {len(tests)} tests passed")
             st.dataframe(tests, width="stretch", hide_index=True, height=680)
 
-    # --------------------------------------------------------------------------- tab 8: data & method
+    # --------------------------------------------------------------------------- tab 8: data
     with t_method:
-        st.subheader("Pipeline")
-        st.code("Raw tables -> Validate meter readings -> Validate tariffs & accounts -> "
-                "Recalculate -> Compare -> Case report + visuals", language="text")
-        st.markdown("""
-    | Stage | What it does |
-    |---|---|
-    | 1. Data | Meter readings, tariff tables, account summaries, estimated bills, actual bills, complaints |
-    | 2. Validate meters | Missing reads, rollbacks (reading goes down), duplicates |
-    | 3. Validate tariffs | Tariff effective on the billed dates, category match, proration at tariff change |
-    | 4. Recalculate | Slab charges from valid readings; estimation rule (mean of last 3 valid cycles) where a read is unusable |
-    | 5. Compare | Estimated vs recalculated vs actual, with a reason code per bill |
-    | 6. Report | Case-by-case discrepancy report (Excel) and charts |
-    """)
         st.subheader("Tariff table" + (" (assumed)" if synthetic else ""))
         st.dataframe(res["tariffs"].assign(effective_to=lambda d: d.effective_to.where(d.effective_to.dt.year < 2100)),
                      width="stretch", hide_index=True)
@@ -460,4 +471,3 @@ elif page == PAGES[3]:
                  "complaints": "Complaints"}
         pick = st.selectbox("Table", list(names), format_func=names.get)
         st.dataframe(res[pick], width="stretch", hide_index=True, height=360)
-
