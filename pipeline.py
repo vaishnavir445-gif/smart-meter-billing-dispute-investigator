@@ -13,6 +13,8 @@ Stages
   5. export / tests     Excel report and the 18 automated tests
 """
 import io
+import threading
+from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
@@ -58,6 +60,28 @@ def set_calendar(dates):
     READ_DATES = [pd.Timestamp(d) for d in dates]
     N_CYCLES = len(READ_DATES) - 1
     DATE_IDX = {d: k for k, d in enumerate(READ_DATES)}
+
+
+_LOCK = threading.RLock()
+
+
+@contextmanager
+def billing_state(tariff_df=None, dates=None):
+    """
+    Streamlit shares this module between all visitors, so the tariff table and reading calendar
+    (module globals) must not be changed by two sessions at once. Everything that reads or sets them
+    runs inside this block: it takes a lock, sets the tariffs/calendar (None = the defaults),
+    and puts the previous values back on exit.
+    """
+    with _LOCK:
+        old_t, old_d = tariffs.copy(), list(READ_DATES)
+        try:
+            set_tariffs(tariff_df)
+            set_calendar(_DEFAULT_READ_DATES if dates is None else dates)
+            yield
+        finally:
+            set_tariffs(old_t)
+            set_calendar(old_d)
 
 
 def tariff_for(category, d):
@@ -459,7 +483,16 @@ def _dates_as_text(df):
     for c in df.columns:
         if str(df[c].dtype).startswith("datetime"):
             df[c] = df[c].dt.strftime("%Y-%m-%d")
+        elif df[c].dtype == object or pd.api.types.is_string_dtype(df[c]):
+            df[c] = df[c].map(_safe_cell)
     return df
+
+
+def _safe_cell(v):
+    """Text that starts like a formula would be run by Excel; prefix it so it stays text."""
+    if isinstance(v, str) and (v[:1] in ("=", "+", "@") or (v[:1] == "-" and len(v) > 1)):
+        return "'" + v
+    return v
 
 
 def build_excel(res):
@@ -492,6 +525,12 @@ def build_excel(res):
 
 # --------------------------------------------------------------------------- 7. tests T-01 .. T-18
 def run_tests(res):
+    """The 18 automated checks, always run against the default tariffs and calendar."""
+    with billing_state(None, None):
+        return _run_tests(res)
+
+
+def _run_tests(res):
     """The 18 automated checks of the report (billing maths, meter validation, consistency, output)."""
     bills, grid, clean = res["bills"], res["grid"], res["clean"]
     accounts, cycles, dup_log = res["accounts"], res["cycles"], res["dup_log"]
@@ -570,19 +609,20 @@ def run_tests(res):
 # --------------------------------------------------------------------------- run everything
 def run(seed=42, tol_abs=5.0, tol_pct=0.01):
     """Whole pipeline on the synthetic data. Returns a dict with every table the app needs."""
-    set_tariffs(None)
-    set_calendar(_DEFAULT_READ_DATES)
-    data = generate_data(seed)
-    val = validate_readings(data["readings"], data["accounts"])
-    bills = analyse(data, val, tol_abs, tol_pct)
-    bills, case_report = build_cases(bills, data["complaints"])
-    res = {**data, **val, "bills": bills, "case_report": case_report,
-           "source": "synthetic", "tariffs": tariffs.copy(), "n_cycles": N_CYCLES}
-    res["quality"] = detection_quality(bills)
-    return res
+    with billing_state(None, None):
+        data = generate_data(seed)
+        val = validate_readings(data["readings"], data["accounts"])
+        bills = analyse(data, val, tol_abs, tol_pct)
+        bills, case_report = build_cases(bills, data["complaints"])
+        res = {**data, **val, "bills": bills, "case_report": case_report,
+               "source": "synthetic", "tariffs": tariffs.copy(), "n_cycles": N_CYCLES}
+        res["quality"] = detection_quality(bills)
+        return res
 
 
 # --------------------------------------------------------------------------- 8. user-supplied data
+MAX_BILLS = 10_000          # keeps a shared free server responsive
+
 REQUIRED = {
     "accounts": ["account_id", "customer_name", "category", "meter_id"],
     "readings": ["meter_id", "read_date", "reading_kwh"],
@@ -598,9 +638,8 @@ TEMPLATE_SHEETS = ["accounts", "meter_readings", "tariffs", "estimated_bills", "
 
 def make_template():
     """Workbook in the upload format, filled with the demo data (so users can edit it)."""
-    set_tariffs(None)
-    set_calendar(_DEFAULT_READ_DATES)
-    d = generate_data(42)
+    with billing_state(None, None):
+        d = generate_data(42)
     out = {"accounts": d["accounts"], "meter_readings": d["readings"], "tariffs": d["tariffs"],
            "estimated_bills": d["estimated_bills"], "actual_bills": d["actual_bills"].drop(columns="injected_issue"),
            "complaints": d["complaints"]}
@@ -677,6 +716,8 @@ def load_workbook_data(file_bytes):
     unknown = sorted(set(act.account_id) - set(accounts.account_id))
     if unknown:
         raise ValueError(f"actual_bills has account_id values not in accounts, e.g. {', '.join(map(str, unknown[:3]))}.")
+    if len(act) > MAX_BILLS:
+        raise ValueError(f"actual_bills has {len(act):,} rows; this online version is limited to {MAX_BILLS:,} bills.")
     if act.bill_id.duplicated().any():
         raise ValueError("Sheet 'actual_bills': bill_id must be unique.")
     k = act.period_start.map(DATE_IDX)
@@ -709,9 +750,10 @@ def load_workbook_data(file_bytes):
 
 def run_uploaded(file_bytes, tol_abs=5.0, tol_pct=0.01):
     """Whole pipeline on the user's workbook. No planted labels, so no detection-quality figures."""
-    data = load_workbook_data(file_bytes)
-    val = validate_readings(data["readings"], data["accounts"])
-    bills = analyse(data, val, tol_abs, tol_pct)
-    bills, case_report = build_cases(bills, data["complaints"])
-    return {**data, **val, "bills": bills, "case_report": case_report, "source": "upload",
-            "tariffs": tariffs.copy(), "n_cycles": N_CYCLES, "quality": None}
+    with billing_state(None, None):
+        data = load_workbook_data(file_bytes)
+        val = validate_readings(data["readings"], data["accounts"])
+        bills = analyse(data, val, tol_abs, tol_pct)
+        bills, case_report = build_cases(bills, data["complaints"])
+        return {**data, **val, "bills": bills, "case_report": case_report, "source": "upload",
+                "tariffs": tariffs.copy(), "n_cycles": N_CYCLES, "quality": None}
