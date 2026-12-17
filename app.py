@@ -12,6 +12,7 @@ import streamlit as st
 from matplotlib.colors import ListedColormap
 from matplotlib.patches import Patch
 
+import ml as ML
 import pipeline as P
 
 st.set_page_config(page_title="Smart Meter Billing Dispute Investigation", page_icon="⚡", layout="wide")
@@ -43,6 +44,22 @@ def get_excel(res_key, _res):
 @st.cache_data(show_spinner="Running the 18 tests...", max_entries=8)
 def get_tests(seed, tol_abs, tol_pct):
     return P.run_tests(get_results(seed, tol_abs, tol_pct))
+
+
+@st.cache_data(show_spinner="Scoring consumption patterns...", max_entries=4, ttl=3600)
+def get_ml_scores(res_key, _res):
+    return ML.score_table(_res["bills"])
+
+
+@st.cache_data(show_spinner=False)
+def get_eval_tables():
+    import pathlib
+    d = pathlib.Path(__file__).parent / "docs"
+    try:
+        return (pd.read_csv(d / "evaluation_results.csv", index_col=0),
+                pd.read_csv(d / "novel_fault_recall.csv", index_col=0))
+    except FileNotFoundError:
+        return None, None
 
 
 # --------------------------------------------------------------------------- check one bill (typed input)
@@ -344,7 +361,7 @@ elif page == PAGES[2]:
     c[4].metric("Complaints", int(bills.has_complaint.sum()),
                 f"{int((bills.complaint_outcome == 'SUBSTANTIATED').sum())} substantiated", delta_color="off", delta_arrow="off")
 
-    tabs = st.tabs(["Findings", "Where & how much", "Cases"])
+    tabs = st.tabs(["Findings", "Where & how much", "Cases", "ML anomalies"])
 
     # --------------------------------------------------------------------------- tab: findings
     with tabs[0]:
@@ -446,10 +463,43 @@ elif page == PAGES[2]:
                            file_name="smart_meter_discrepancy_report.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
+    # --------------------------------------------------------------------------- tab: ML anomalies
+    with tabs[3]:
+        st.subheader("Meter-side anomalies the rules cannot see")
+        st.caption("The rules rebuild each bill from the meter readings, so a faulty meter (stuck, wrong CT ratio, "
+                   "drift, unexplained load) gives a bill that matches the readings and passes. This tab scores each "
+                   "bill's consumption against the account's own history and its peer cohort (Isolation Forest, "
+                   "no labels used) and surfaces the most unusual bills the rules did not already flag.")
+        budget = st.slider("Alert budget (share of unflagged bills to review)", 1, 10, 3, format="%d%%") / 100
+        mlb = ML.flag_by_budget(bills, get_ml_scores(res_key, res), budget)
+        hits = mlb[mlb.ml_flag].sort_values("ml_score", ascending=False)
+        m = st.columns(3)
+        m[0].metric("Flagged by rules", int(bills.needs_verification.sum()))
+        m[1].metric("Extra flags from ML", len(hits))
+        m[2].metric("Combined review queue", int(bills.needs_verification.sum()) + len(hits))
+        if synthetic:
+            truth = hits.injected_issue.isin(P.NOVEL_FAULTS)
+            nov = mlb[mlb.injected_issue.isin(P.NOVEL_FAULTS)]
+            st.caption(f"Demo data only: {int(truth.sum())} of the {len(hits)} ML flags are real planted meter faults; "
+                       f"{int(nov.ml_flag.sum())} of {len(nov)} planted meter-fault bills were caught "
+                       f"(rules caught {int(nov.needs_verification.sum())}). "
+                       "See *About & tests > Held-out evaluation* for results on unseen simulations.")
+        show = hits[["bill_id", "account_id", "customer_name", "cycle", "actual_bill", "ml_score", "ml_note"]
+                    + (["injected_issue"] if synthetic else [])].rename(columns={"injected_issue": "planted_fault (demo)"})
+        st.dataframe(show.round(3), width="stretch", hide_index=True, height=380)
+        acc = st.selectbox("Account history", hits.account_id.unique() if len(hits) else bills.account_id.unique()[:1])
+        h = mlb[mlb.account_id == acc].sort_values("cycle")
+        fig, ax = plt.subplots(figsize=(8, 3))
+        ax.plot(h.cycle, h.recalc_units.fillna(h.billed_units), marker="o", label="units (from readings)")
+        bad = h[h.ml_flag]
+        ax.scatter(bad.cycle, bad.recalc_units.fillna(bad.billed_units), color="crimson", s=120, zorder=3, label="ML flag")
+        ax.set_xlabel("billing cycle"); ax.set_ylabel("kWh"); ax.legend()
+        st.pyplot(fig); plt.close(fig)
+
 
 # --------------------------------------------------------------------------- page 4: validation and method
 elif page == PAGES[3]:
-    t_quality, t_tests, t_method = st.tabs(["Detection quality", "Tests", "Method & data"])
+    t_quality, t_eval, t_tests, t_method = st.tabs(["Detection quality", "Held-out evaluation", "Tests", "Method & data"])
     # --------------------------------------------------------------------------- tab: detection quality
     with t_quality:
         st.subheader("How good is the detection?")
@@ -466,6 +516,25 @@ elif page == PAGES[3]:
             st.write(f"True positives **{q['tp']}** · false positives **{q['fp']}** · false negatives **{q['fn']}**")
             st.markdown("**Planted problem (rows) vs reason code found (columns)**")
             st.dataframe(pd.crosstab(bills.injected_issue, bills.primary_code), width="stretch")
+
+    # --------------------------------------------------------------------------- tab: held-out evaluation
+    with t_eval:
+        st.subheader("Rules vs ML vs hybrid, on simulations the models never saw")
+        ev, by = get_eval_tables()
+        if ev is None:
+            st.info("Run `python evaluation.py` to generate the results table.")
+        else:
+            st.caption("5 unseen simulated utilities (6,750 bills). Alert threshold fixed on 3 other simulations at a 3% "
+                       "false-alert budget. 'Rule' faults are the ones the rules were built for; 'novel' faults are "
+                       "meter-side and invisible to them. Consumption comes from a real household's data.")
+            pretty = (ev * 100).round(1).rename(columns={
+                "recall_rule": "recall: rule faults %", "recall_novel": "recall: novel faults %", "recall_all": "recall: all %",
+                "rs_caught": "₹ of mis-billing caught %", "false_alert_rate": "false alerts %", "precision": "precision %"})
+            st.dataframe(pretty, width="stretch")
+            st.markdown("**Novel-fault recall by type (%)**")
+            st.dataframe((by * 100).round(1), width="stretch")
+            st.caption("Honest reading: the rules+ML hybrid recovers far more mis-billed money than rules alone, "
+                       "but ML only modestly beats a plain robust z-score, and slow meter drift is largely missed.")
 
     # --------------------------------------------------------------------------- tab: tests
     with t_tests:
