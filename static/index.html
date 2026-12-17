@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Meter Billing Dispute Investigator</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--bg:#0b1220;--panel:#121b2e;--panel2:#18233b;--line:#25324d;--text:#e6ecf7;--mut:#8fa0bf;--acc:#4f8cff;--ok:#2fbf8f;--warn:#f5a524;--bad:#ef5b6c;--vio:#9b7bff}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,#16264a 0,transparent 60%),var(--bg);color:var(--text);font:15px/1.5 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 28px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px}.logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,var(--acc),var(--vio));display:grid;place-items:center;font-size:20px}
+h1{font-size:17px;margin:0}.sub{color:var(--mut);font-size:12.5px}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+nav button{background:transparent;border:1px solid transparent;color:var(--mut);padding:8px 14px;border-radius:9px;cursor:pointer;font:inherit}
+nav button:hover{color:var(--text)}nav button.on{background:var(--panel2);border-color:var(--line);color:var(--text)}
+main{max-width:1180px;margin:0 auto;padding:26px 20px 60px}
+section{display:none}section.on{display:block}
+.grid{display:grid;gap:14px}.kpis{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}.two{grid-template-columns:1fr 1fr}
+@media(max-width:860px){.two{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+.kpi .l{color:var(--mut);font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}.kpi .v{font-size:27px;font-weight:700;margin-top:4px}.kpi .s{color:var(--mut);font-size:12.5px}
+h2{font-size:15px;margin:0 0 4px}.hint{color:var(--mut);font-size:13px;margin:0 0 12px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}th{color:var(--mut);font-weight:500;text-align:left;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px;border-bottom:1px solid #1d2943;vertical-align:top}tr.click{cursor:pointer}tr.click:hover td{background:#16213a}
+.wrap{overflow-x:auto}.num{text-align:right;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;border:1px solid}
+.HIGH,.NEEDS_VERIFICATION,.OVERBILLED{color:var(--bad);border-color:#5a2a35;background:#2a1620}
+.MEDIUM,.UNUSUAL_CONSUMPTION,.UNDERBILLED{color:var(--warn);border-color:#5a4520;background:#2a2113}
+.LOW,.OK,.WITHIN_TOLERANCE{color:var(--ok);border-color:#1f5a46;background:#102a22}
+input,select,button.go{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:9px 12px;font:inherit}
+input:focus,select:focus{outline:2px solid var(--acc);outline-offset:-1px}
+button.go{background:var(--acc);border-color:var(--acc);color:#fff;cursor:pointer;font-weight:600}button.go.alt{background:var(--panel2);border-color:var(--line)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}label{display:block;color:var(--mut);font-size:12.5px;margin-bottom:4px}
+pre{background:#0c1424;border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace;color:#cfe0ff;margin:0}
+.big{font-size:28px;font-weight:700}.mut{color:var(--mut)}.mt{margin-top:14px}
+canvas{max-height:300px}#boot{position:fixed;inset:0;background:var(--bg);display:grid;place-items:center;z-index:9;text-align:center;color:var(--mut)}
+.spin{width:34px;height:34px;border:3px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:s 1s linear infinite;margin:0 auto 14px}@keyframes s{to{transform:rotate(360deg)}}
+.bar{height:8px;border-radius:5px;background:var(--panel2);overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+footer{color:var(--mut);font-size:12.5px;text-align:center;padding:30px}
+a{color:var(--acc)}
+</style>
+</head>
+<body>
+<div id="boot"><div><div class="spin"></div>Waking the server&hellip; the free tier sleeps when idle, this can take about a minute.</div></div>
+<header>
+  <div class="brand"><div class="logo">⚡</div><div><h1>Smart Meter Billing Dispute Investigator</h1><div class="sub">Rule engine + Isolation Forest · real consumption data · held-out evaluation</div></div></div>
+  <nav id="nav">
+    <button data-t="overview" class="on">Overview</button><button data-t="investigate">Investigate</button>
+    <button data-t="anomalies">ML anomalies</button><button data-t="calc">Bill check</button><button data-t="eval">Evaluation</button>
+  </nav>
+</header>
+<main>
+<!-- OVERVIEW -->
+<section id="overview" class="on">
+  <div class="grid kpis" id="kpis"></div>
+  <div class="grid two mt">
+    <div class="card"><h2>Why bills are flagged</h2><p class="hint">Primary reason code per flagged bill</p><canvas id="cReasons"></canvas></div>
+    <div class="card"><h2>Money impact per cycle</h2><p class="hint">Rupees over- and under-billed versus the rebuilt bill</p><canvas id="cCycle"></canvas></div>
+  </div>
+  <div class="card mt"><h2>Highest-priority cases</h2><p class="hint">Click a row to investigate the bill</p><div class="wrap"><table id="tCases"></table></div></div>
+</section>
+<!-- INVESTIGATE -->
+<section id="investigate">
+  <div class="card"><h2>Investigate a bill</h2><p class="hint">Search by bill id, account id or customer name, or open a flagged bill.</p>
+    <div class="row"><div><label>Search</label><input id="q" placeholder="e.g. BILL-ACC1007-03 or Patil" size="30"></div>
+      <div><label>Show</label><select id="fsel"><option value="true">Flagged bills</option><option value="">All bills</option></select></div>
+      <button class="go" id="bSearch">Search</button></div>
+    <div class="wrap mt"><table id="tBills"></table></div></div>
+  <div id="detail" class="mt"></div>
+</section>
+<!-- ANOMALIES -->
+<section id="anomalies">
+  <div class="card"><h2>Meter-side anomalies the rules cannot see</h2>
+    <p class="hint">A faulty meter (stuck register, wrong CT ratio, unexplained load) gives a bill that matches its readings, so the rules pass it. The model compares each bill with the account's own history and its peer cohort, season-adjusted (Isolation Forest, no labels used).</p>
+    <div class="row"><div><label>Alert budget: <b id="bv">3%</b> of unflagged bills</label><input type="range" id="budget" min="1" max="10" value="3"></div><div id="aStats" class="mut"></div></div>
+    <div class="wrap mt"><table id="tAnom"></table></div></div>
+</section>
+<!-- CALC -->
+<section id="calc">
+  <div class="card"><h2>Check a single bill</h2><p class="hint">Recalculate a bill from its units using the slab tariffs (with the 1 April 2026 change and proration).</p>
+    <div class="row">
+      <div><label>Category</label><select id="cCat"><option>Residential</option><option>Commercial</option></select></div>
+      <div><label>Units (kWh)</label><input id="cUnits" type="number" value="250" min="0" step="0.1"></div>
+      <div><label>Period start</label><input id="cS" type="date" value="2026-03-15"></div>
+      <div><label>Period end</label><input id="cE" type="date" value="2026-04-15"></div>
+      <div><label>Billed amount (₹)</label><input id="cAmt" type="number" value="1800" min="0" step="0.01"></div>
+      <button class="go" id="bCheck">Recalculate</button></div>
+    <div id="cOut" class="mt"></div></div>
+</section>
+<!-- EVAL -->
+<section id="eval">
+  <div class="card"><h2>Rules vs ML vs hybrid, on simulations the models never saw</h2><p class="hint" id="eNote"></p><div class="wrap"><table id="tEval"></table></div></div>
+  <div class="grid two mt">
+    <div class="card"><h2>Meter-side fault recall by type</h2><canvas id="cNovel"></canvas></div>
+    <div class="card"><h2>How to read this</h2><p class="mut">The hybrid recovers far more mis-billed money than rules alone. Isolation Forest beats a plain robust z-score by only a few points (within noise at this sample size), and slow meter drift is largely missed at monthly resolution. Rule-engine recall of 100% is a regression check, not a performance claim: the planted rule faults and the rules share definitions.</p></div>
+  </div>
+</section>
+</main>
+<footer>FastAPI · pandas · scikit-learn · consumption from the UCI Household Power Consumption dataset · <a href="/docs">API docs</a></footer>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sg=n=>n<0?'-':'';
+const inr=n=>n==null?'n/a':sg(n)+'₹'+Math.abs(Number(n)).toLocaleString('en-IN',{maximumFractionDigits:0});
+const inr2=n=>n==null?'n/a':sg(n)+'₹'+Math.abs(Number(n)).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const pct=n=>(n*100).toFixed(1)+'%';
+const nice=s=>esc(String(s||'').replace(/_/g,' ').toLowerCase().replace(/^./,c=>c.toUpperCase()));
+const tag=v=>v?`<span class="tag ${esc(v)}">${nice(v)}</span>`:'';
+async function api(p,opt){const r=await fetch(p,opt);if(!r.ok){let m=r.status;try{m=(await r.json()).detail||m}catch(e){}throw new Error(typeof m==='string'?m:JSON.stringify(m))}return r.json()}
+const charts={};
+function chart(id,cfg){if(typeof Chart==='undefined')return;if(charts[id])charts[id].destroy();Chart.defaults.color='#8fa0bf';Chart.defaults.borderColor='#25324d';charts[id]=new Chart($('#'+id),cfg)}
+/* tabs */
+const loaded={};
+$('#nav').addEventListener('click',e=>{const t=e.target.dataset.t;if(!t)return;
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b===e.target));
+ document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===t));
+ if(t==='investigate'&&!loaded.inv){loaded.inv=1;searchBills()}
+ if(t==='anomalies'&&!loaded.an){loaded.an=1;loadAnom()}
+ if(t==='eval'&&!loaded.ev){loaded.ev=1;loadEval()}});
+/* overview */
+async function loadOverview(){
+ const s=await api('/api/summary');
+ const k=[['Bills analysed',s.bills.toLocaleString(),s.accounts+' accounts'],['Flagged by rules',s.flagged,pct(s.flagged/s.bills)+' of bills'],
+  ['Overbilled',inr(s.overbilled_rs),'refund exposure'],['Underbilled',inr(s.underbilled_rs),'revenue leakage'],['Complaints',s.complaints,s.substantiated+' substantiated']];
+ $('#kpis').innerHTML=k.map(x=>`<div class="card kpi"><div class="l">${x[0]}</div><div class="v">${x[1]}</div><div class="s">${x[2]}</div></div>`).join('');
+ const r=s.reason_codes;
+ chart('cReasons',{type:'bar',data:{labels:r.map(x=>nice(x.code).replace(/<[^>]+>/g,'')),datasets:[{data:r.map(x=>x.count),backgroundColor:'#4f8cff',borderRadius:5}]},options:{indexAxis:'y',plugins:{legend:{display:false}}}});
+ chart('cCycle',{type:'bar',data:{labels:s.by_cycle.map(x=>'Cycle '+x.cycle),datasets:[{label:'Overbilled',data:s.by_cycle.map(x=>x.over),backgroundColor:'#ef5b6c'},{label:'Underbilled',data:s.by_cycle.map(x=>x.under),backgroundColor:'#f5a524'}]},options:{scales:{x:{stacked:true},y:{stacked:true}}}});
+ $('#tCases').innerHTML='<tr><th>Case</th><th>Bill</th><th>Customer</th><th>Reason</th><th>Severity</th><th class="num">Variance</th></tr>'+
+  s.top_cases.map(c=>`<tr class="click" data-bill="${esc(c.bill_id)}"><td>${esc(c.case_id)}</td><td>${esc(c.bill_id)}</td><td>${esc(c.customer_name)}</td><td>${esc(c.codes)||'<span class="mut">complaint only</span>'}</td><td>${tag(c.severity)}</td><td class="num">${c.variance==null?'n/a':inr2(c.variance)}</td></tr>`).join('');
+}
+document.addEventListener('click',e=>{const tr=e.target.closest('tr.click');if(tr&&tr.dataset.bill)openBill(tr.dataset.bill)});
+/* investigate */
+async function searchBills(){
+ const f=$('#fsel').value,q=$('#q').value.trim();
+ const p=new URLSearchParams({limit:40});if(f)p.set('flagged',f);if(q)p.set('q',q);
+ const d=await api('/api/bills?'+p);
+ $('#tBills').innerHTML=`<tr><th>Bill</th><th>Customer</th><th>Cycle</th><th class="num">Actual</th><th class="num">Rebuilt</th><th class="num">Variance</th><th>Reason</th><th>Severity</th></tr>`+
+  d.items.map(b=>`<tr class="click" data-bill="${esc(b.bill_id)}"><td>${esc(b.bill_id)}</td><td>${esc(b.customer_name)}</td><td>${b.cycle}</td><td class="num">${inr2(b.actual_bill)}</td><td class="num">${inr2(b.recalc_bill)}</td><td class="num">${b.variance==null?'n/a':inr2(b.variance)}</td><td>${esc(b.codes)||'<span class="mut">none</span>'}</td><td>${tag(b.severity)}</td></tr>`).join('')||'<tr><td>No bills match.</td></tr>';
+}
+$('#bSearch').onclick=searchBills;$('#q').addEventListener('keydown',e=>{if(e.key==='Enter')searchBills()});$('#fsel').onchange=searchBills;
+async function openBill(id){
+ document.querySelector('[data-t=investigate]').click();
+ try{const d=await api('/api/bills/'+encodeURIComponent(id));
+ $('#detail').innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><div><div class="mut">${esc(d.bill_id)} · ${esc(d.customer_name)} (${esc(d.account_id)}, ${esc(d.category)}) · cycle ${d.cycle}</div>
+   <div class="big">${tag(d.verdict)}</div></div><div>${tag(d.severity)} ${d.has_complaint?`<span class="tag MEDIUM">Complaint: ${nice(d.complaint_outcome)}</span>`:''}</div></div>
+  <div class="grid kpis mt"><div class="card kpi"><div class="l">Estimated</div><div class="v">${inr2(d.estimated_bill)}</div></div><div class="card kpi"><div class="l">Rebuilt from readings</div><div class="v">${inr2(d.recalc_bill)}</div></div>
+   <div class="card kpi"><div class="l">Actual bill</div><div class="v">${inr2(d.actual_bill)}</div></div><div class="card kpi"><div class="l">Variance</div><div class="v">${d.variance==null?'n/a':inr2(d.variance)}</div><div class="s">${nice(d.direction)}</div></div></div>
+  <p class="mt"><b>Reason:</b> ${esc(d.codes)||'none found by the rules'} &nbsp; <b>Action:</b> ${esc(d.recommended_action)}</p>
+  <p class="mut">Consumption pattern: ${esc(d.ml_note)} · anomaly score ${d.ml_score}${d.ml_flag?' · <b style="color:var(--warn)">flagged by ML</b>':''}</p>
+  <div class="grid two"><div><pre>${esc(d.explanation)}</pre></div><div class="card"><h2>Account history</h2><p class="hint">kWh per cycle; red = rule flag, amber = ML flag</p><canvas id="cHist"></canvas></div></div></div>`;
+ const h=d.history;
+ chart('cHist',{type:'line',data:{labels:h.map(x=>x.cycle),datasets:[{data:h.map(x=>x.units),borderColor:'#4f8cff',tension:.25,pointRadius:h.map(x=>x.needs_verification||x.ml_flag?7:3),pointBackgroundColor:h.map(x=>x.needs_verification?'#ef5b6c':x.ml_flag?'#f5a524':'#4f8cff')}]},options:{plugins:{legend:{display:false}},scales:{x:{title:{display:true,text:'billing cycle'}},y:{title:{display:true,text:'kWh'}}}}});
+ $('#detail').scrollIntoView({behavior:'smooth'});
+ }catch(err){$('#detail').innerHTML=`<div class="card">Could not load bill: ${esc(err.message)}</div>`}
+}
+/* anomalies */
+async function loadAnom(){
+ const b=$('#budget').value;$('#bv').textContent=b+'%';
+ const d=await api('/api/anomalies?budget='+(b/100));
+ $('#aStats').innerHTML=`${d.rule_flagged} flagged by rules · <b style="color:var(--text)">${d.ml_flagged} extra from ML</b>`;
+ $('#tAnom').innerHTML='<tr><th>Bill</th><th>Customer</th><th>Cycle</th><th class="num">Actual</th><th>Score</th><th>Why</th></tr>'+
+  d.items.map(a=>`<tr class="click" data-bill="${esc(a.bill_id)}"><td>${esc(a.bill_id)}</td><td>${esc(a.customer_name)}</td><td>${a.cycle}</td><td class="num">${inr2(a.actual_bill)}</td><td><div class="bar" style="width:90px"><i style="width:${Math.min(100,a.ml_score*140)}%"></i></div></td><td>${esc(a.ml_note)}</td></tr>`).join('');
+}
+$('#budget').oninput=()=>{$('#bv').textContent=$('#budget').value+'%'};$('#budget').onchange=loadAnom;
+/* calculator */
+$('#bCheck').onclick=async()=>{
+ const body={category:$('#cCat').value,units:+$('#cUnits').value,period_start:$('#cS').value,period_end:$('#cE').value,billed_amount:+$('#cAmt').value};
+ try{const r=await api('/api/check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ $('#cOut').innerHTML=`<div class="grid kpis"><div class="card kpi"><div class="l">Recalculated</div><div class="v">${inr2(r.recalculated)}</div></div><div class="card kpi"><div class="l">Variance</div><div class="v">${inr2(r.variance)}</div><div class="s">tolerance ±${inr2(r.tolerance)}</div></div><div class="card kpi"><div class="l">Verdict</div><div class="v">${tag(r.verdict)}</div></div></div>
+  <div class="wrap mt"><table><tr><th>Tariff</th><th class="num">Days</th><th class="num">Units</th><th class="num">Energy</th><th class="num">Fixed</th></tr>${r.breakdown.map(p=>`<tr><td>${esc(p.tariff_id)}</td><td class="num">${p.days}</td><td class="num">${p.units}</td><td class="num">${inr2(p.energy)}</td><td class="num">${inr2(p.fixed)}</td></tr>`).join('')}</table></div>`;
+ }catch(err){$('#cOut').innerHTML=`<div class="card" style="border-color:var(--bad)">${esc(err.message)}</div>`}};
+/* evaluation */
+async function loadEval(){
+ const d=await api('/api/evaluation');$('#eNote').textContent=d.note;
+ const cols=[['recall_rule','Recall: rule faults'],['recall_novel','Recall: meter-side faults'],['rs_caught','₹ mis-billing caught'],['false_alert_rate','False alerts'],['precision','Precision']];
+ const best=Math.max(...d.detectors.map(x=>x.rs_caught));
+ $('#tEval').innerHTML='<tr><th>Detector</th>'+cols.map(c=>`<th class="num">${c[1]}</th>`).join('')+'</tr>'+
+  d.detectors.map(x=>`<tr ${x.rs_caught===best?'style="background:#14223d"':''}><td><b>${esc(x.detector)}</b></td>${cols.map(c=>`<td class="num">${pct(x[c[0]])}</td>`).join('')}</tr>`).join('');
+ const n=d.novel_by_type;
+ chart('cNovel',{type:'bar',data:{labels:n.map(x=>nice(x.injected_issue).replace(/<[^>]+>/g,'')),datasets:[{label:'Rules',data:n.map(x=>x.rules*100),backgroundColor:'#8fa0bf'},{label:'Robust z-score',data:n.map(x=>x['robust-z']*100),backgroundColor:'#f5a524'},{label:'Isolation Forest',data:n.map(x=>x['isolation forest']*100),backgroundColor:'#4f8cff'}]},options:{scales:{y:{max:100,title:{display:true,text:'recall %'}}}}});
+}
+/* boot: retry while the free server wakes up */
+(async function boot(n=0){try{await loadOverview();$('#boot').remove()}catch(e){if(n<40)setTimeout(()=>boot(n+1),3000);else $('#boot').innerHTML='<div>Could not reach the server. Please refresh.</div>'}})();
+</script>
+</body>
+</html>

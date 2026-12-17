@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: smart-meter-billing-investigator
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
