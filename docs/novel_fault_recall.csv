@@ -1,0 +1,5 @@
+injected_issue,rules,robust-z,isolation forest
+CONSUMPTION_SPIKE,0.0,0.46,0.5
+CT_MULTIPLIER,0.0,0.1,0.2444
+METER_DRIFT,0.0,0.0556,0.0417
+METER_STUCK,0.0,1.0,1.0
